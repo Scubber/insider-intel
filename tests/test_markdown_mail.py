@@ -71,3 +71,19 @@ def test_research_mail_workflow_contract() -> None:
         assert f"secrets.{secret}" in wf
     assert "docs/research/briefings/*.md" in wf  # path allowlist
     assert "@gmail" not in wf
+
+
+def test_pipe_tables_render_as_html_tables() -> None:
+    md = (
+        "## Named organisations\n\n"
+        "| Organisation | Visits | How we know |\n"
+        "|---|---:|---|\n"
+        "| **Acme Co** | 12 | registry, DNS |\n"
+        "| Beta <Ltd> | 3 | DNS |\n\n"
+        "After the table.\n"
+    )
+    out = mm.render(md)
+    assert out.count("<table") == 1 and out.count("<tr>") == 3
+    assert "<th" in out and "text-align:right" in out
+    assert "<b>Acme Co</b>" in out and "Beta &lt;Ltd&gt;" in out
+    assert "After the table." in out and "|" not in out.split("</table>")[1]

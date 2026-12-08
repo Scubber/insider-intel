@@ -64,11 +64,27 @@ def render(md: str) -> str:
             out.append(f"</{list_tag}>")
             list_tag = None
 
-    for raw in md.splitlines():
+    lines = md.splitlines()
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
         line = raw.rstrip()
+        i += 1
         if not line.strip():
             flush_para()
             close_list()
+            continue
+        if line.lstrip().startswith("|") and i < len(lines) and _TABLE_SEP_RE.match(lines[i]):
+            flush_para()
+            close_list()
+            header = _split_row(line)
+            aligns = _aligns(lines[i])
+            i += 1
+            rows = []
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append(_split_row(lines[i]))
+                i += 1
+            out.append(_table_html(header, rows, aligns))
             continue
         m = re.match(r"^(#{1,3})\s+(.*)$", line)
         if m:
@@ -105,6 +121,62 @@ def render(md: str) -> str:
         '<!doctype html><html><body style="margin:0;padding:16px;background:#fff;color:#111">'
         f'<div style="max-width:720px;margin:0 auto;{FONT}">{body}</div></body></html>'
     )
+
+
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_TABLE_STYLE = (
+    'cellspacing="0" cellpadding="0" '
+    'style="border-collapse:collapse;width:100%;max-width:760px;margin:0 0 12px"'
+)
+_TH = (
+    f"text-align:left;padding:5px 8px;border-bottom:1px solid #bbb;font-size:12px;color:#555;{FONT}"
+)
+_TD = f"padding:5px 8px;border-bottom:1px solid #e5e5e5;font-size:13px;vertical-align:top;{FONT}"
+
+
+def _split_row(line: str) -> list[str]:
+    cells = line.strip()
+    if cells.startswith("|"):
+        cells = cells[1:]
+    if cells.endswith("|"):
+        cells = cells[:-1]
+    return [c.strip() for c in cells.split("|")]
+
+
+def _aligns(sep: str) -> list[str]:
+    out = []
+    for c in _split_row(sep):
+        c = c.strip()
+        if c.startswith(":") and c.endswith(":"):
+            out.append("center")
+        elif c.endswith(":"):
+            out.append("right")
+        else:
+            out.append("left")
+    return out
+
+
+_NOWRAP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|[\d,.%]+)$")
+
+
+def _table_html(header: list[str], rows: list[list[str]], aligns: list[str]) -> str:
+    def al(idx: int) -> str:
+        return aligns[idx] if idx < len(aligns) else "left"
+
+    def td(j: int, c: str) -> str:
+        wrap = ";white-space:nowrap" if _NOWRAP_RE.match(c.strip("* ")) else ""
+        return f'<td style="{_TD}text-align:{al(j)}{wrap}">{inline(c)}</td>'
+
+    html_rows = [
+        "<tr>"
+        + "".join(
+            f'<th style="{_TH}text-align:{al(j)}">{inline(c)}</th>' for j, c in enumerate(header)
+        )
+        + "</tr>"
+    ]
+    for r in rows:
+        html_rows.append("<tr>" + "".join(td(j, c) for j, c in enumerate(r)) + "</tr>")
+    return f"<table {_TABLE_STYLE}>" + "".join(html_rows) + "</table>"
 
 
 def title_of(md: str) -> str:

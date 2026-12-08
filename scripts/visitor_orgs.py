@@ -449,36 +449,80 @@ ORG_NOTE = (
 )
 
 
+EVIDENCE_LABEL = {
+    "registry registrant": "registry",
+    "reverse DNS": "DNS",
+    "registry block name": "block name",
+    "proxy vendor range": "proxy range",
+}
+
+
+def _cell(text) -> str:
+    return str(text or "").replace("|", "/").strip() or "—"
+
+
 def render_markdown(section: dict, *, title: str = "Visiting organisations") -> list[str]:
-    L = [f"## {title}", ""]
+    """Markdown with pipe tables (scripts/markdown_mail.py renders them as HTML)."""
     k = section["kinds"]
-    L.append(
-        f"- {section['addresses_with_views']} visiting addresses: "
-        f"{k.get('organisation', 0)} resolved to an organisation, "
-        f"{k.get('corporate proxy', 0)} behind a corporate proxy, "
-        f"{k.get('consumer ISP', 0)} consumer ISP, {k.get('hosting / VPN', 0)} hosting/VPN, "
-        f"{k.get('unresolved', 0)} unresolved"
-    )
-    L.append("")
+    L = [f"## {title}", ""]
+    L += [
+        "| What the addresses resolved to | Addresses |",
+        "|---|---:|",
+        f"| Named organisation | {k.get('organisation', 0)} "
+        f"({len(section['orgs'])} organisations) |",
+        f"| Corporate proxy service | {k.get('corporate proxy', 0)} |",
+        f"| Consumer ISP (home, mobile, small office) | {k.get('consumer ISP', 0)} |",
+        f"| Hosting or VPN | {k.get('hosting / VPN', 0)} |",
+        f"| Unresolved | {k.get('unresolved', 0)} |",
+        f"| **All visiting addresses** | **{section['addresses_with_views']}** |",
+        "",
+        "### Named organisations",
+        "",
+    ]
     if section["orgs"]:
+        L += [
+            "| Organisation | Country | Visits | Addresses | Days seen | First seen "
+            "| Last seen | Pages read | How we know |",
+            "|---|---|---:|---:|---:|---|---|---|---|",
+        ]
         for r in section["orgs"]:
-            surf = ", ".join(r["surfaces"]) or "—"
             L.append(
-                f"- {r['visits']:4d} visits · {r['addresses']} address(es) · {r['days']} day(s) · "
-                f"{r['first']}→{r['last']}  **{r['name']}**"
-                + (f" [{r['country']}]" if r["country"] else "")
-                + f" · read: {surf} · via {', '.join(r['evidence'])}"
+                f"| **{_cell(r['name'])}** | {_cell(r['country'])} | {r['visits']} | "
+                f"{r['addresses']} | "
+                f"{r['days']} | {_cell(r['first'])} | {_cell(r['last'])} | "
+                f"{_cell(', '.join(r['surfaces']))} | "
+                f"{_cell(', '.join(EVIDENCE_LABEL.get(e, e) for e in r['evidence']))} |"
             )
     else:
-        L.append("- no address resolved to a named organisation")
+        L.append("No address resolved to a named organisation in this period.")
+    L += ["", "### Corporate proxy services", ""]
     if section["proxies"]:
+        L += ["| Service | Visits | Addresses |", "|---|---:|---:|"]
+        for r in section["proxies"]:
+            L.append(f"| {_cell(r['name'])} | {r['visits']} | {r['addresses']} |")
         L.append("")
         L.append(
-            "Corporate proxy services seen (a company was behind each; which one is not knowable):"
+            "A company network sat behind each of these. "
+            "Which company is not knowable from the address."
         )
-        for r in section["proxies"]:
-            L.append(f"- {r['visits']:4d} visits · {r['addresses']} address(es)  {r['name']}")
-    L.extend(["", ORG_NOTE])
+    else:
+        L.append("None seen.")
+    L += [
+        "",
+        "### How to read this",
+        "",
+        "- **Named organisation**: the registry's registrant for the address block, or a "
+        "reverse-DNS hostname, names a firm that is not an ISP or a hosting provider. It is the "
+        "network the visit came from, never a person.",
+        "- **Visits** are page loads; **Addresses** are distinct network addresses; **Days seen** "
+        "counts days with at least one visit.",
+        "- **Pages read** are the product surfaces the API served to that organisation's "
+        "addresses.",
+        "- **How we know**: registry = the regional registry's record; DNS = reverse-DNS hostname; "
+        "block name = the registry's name for the address block.",
+        "- Phones, home broadband and cloud proxies stay anonymous. This report goes to the "
+        "private email and bucket only.",
+    ]
     return L
 
 
@@ -536,10 +580,15 @@ def main(argv=None) -> int:
     stats = resolve(by_activity, cache, asn_org=asn_org, now=now, max_lookups=a.max_lookups)
     section = aggregate(activity, cache)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    seen_days = sorted({d for act in activity.values() for d in act["days"]})
+    span = f"{seen_days[0]} to {seen_days[-1]}" if seen_days else "no dated visits"
     md = [
         f"# insider-intel {a.title.lower()}",
         "",
-        f"Generated {stamp} from {sources} log source(s).",
+        f"Generated {stamp}. Visits from {span}, read from {sources} log source(s). "
+        f"Lookups this run: {stats.get('looked_up', 0)} new, {stats.get('cached', 0)} from cache"
+        + (f", {stats['deferred']} deferred to the next run" if stats.get("deferred") else "")
+        + ".",
         "",
     ]
     md += render_markdown(section, title=a.title)
