@@ -64,19 +64,22 @@ jobs:
           LOG_DAYS: ${{ inputs.log_days }}
         run: |
           set -euo pipefail
-          mkdir -p logs
+          # Under set -e a failed command substitution aborts the step, so every
+          # optional source is guarded and the history dir always exists.
+          mkdir -p logs/history
           n=0
-          if gcloud storage cp "${BUCKET}/export/traffic-log.csv" logs/current.csv 2>/dev/null; then n=$((n+1)); fi
+          if gcloud storage cp "${BUCKET}/export/traffic-log.csv" logs/current.csv 2>/dev/null; then n=1; fi
           # Dated copies, if the history migration ever ran (HANDOFF #16d).
           if gcloud storage ls "${BUCKET}/export/traffic-history/" >/dev/null 2>&1; then
             gcloud storage cp -r "${BUCKET}/export/traffic-history/" logs/history/ 2>/dev/null || true
           fi
-          hist=$(find logs/history -name '*.csv' 2>/dev/null | wc -l)
+          hist=$(find logs/history -name '*.csv' 2>/dev/null | wc -l || true)
           gcloud logging read \
             'resource.type=cloud_run_revision AND resource.labels.service_name=insider-intel-api AND httpRequest.requestUrl:*' \
             --project "${PROJECT_ID}" --freshness "${LOG_DAYS:-30}d" --limit 250000 \
             --format json > requests.json
-          echo "sources: rolling csv $n · dated csv copies $hist · log entries $(python3 -c "import json; print(len(json.load(open('requests.json'))))")"
+          entries=$(python3 -c "import json; print(len(json.load(open('requests.json'))))" || echo 0)
+          echo "sources: rolling csv $n · dated csv copies $hist · log entries $entries"
           gcloud storage cp "${BUCKET}/export/visitor-org-cache.json" visitor-org-cache.json 2>/dev/null \
             && echo "cache loaded" || { echo "no cache yet"; rm -f visitor-org-cache.json; }
 
@@ -87,7 +90,8 @@ jobs:
           set -euo pipefail
           args=(--requests requests.json --cache visitor-org-cache.json --max-lookups "${MAX_LOOKUPS:-600}" \
                 --title "Visiting organisations — backfill" --out-md orgs.md --out-json orgs.json)
-          for f in logs/current.csv $(find logs/history -name '*.csv' 2>/dev/null); do args+=(--csv "$f"); done
+          [ -f logs/current.csv ] && args+=(--csv logs/current.csv)
+          while IFS= read -r f; do [ -n "$f" ] && args+=(--csv "$f"); done < <(find logs/history -name '*.csv' 2>/dev/null || true)
           [ -f asn.csv ] && args+=(--asn asn.csv)
           python3 scripts/visitor_orgs.py "${args[@]}"
 
