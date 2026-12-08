@@ -125,35 +125,8 @@ ORG_NOTE = (
 
 
 def _orgs_markdown(o: dict) -> list[str]:
-    k = o["kinds"]
-    L = ["## Visiting organisations", ""]
-    L.append(
-        f"- {o['addresses_with_views']} visiting addresses: "
-        f"{k.get('organisation', 0)} resolved to an organisation, "
-        f"{k.get('corporate proxy', 0)} behind a corporate proxy, "
-        f"{k.get('consumer ISP', 0)} consumer ISP, {k.get('hosting / VPN', 0)} hosting/VPN, "
-        f"{k.get('unresolved', 0)} unresolved"
-    )
-    L.append("")
-    if o["orgs"]:
-        for r in o["orgs"]:
-            L.append(
-                f"- {r['visits']:4d} visits · {r['addresses']} address(es) · {r['days']} day(s) · "
-                f"{r['first']}→{r['last']}  **{r['name']}**"
-                + (f" [{r['country']}]" if r["country"] else "")
-                + f" · read: {', '.join(r['surfaces']) or '—'} · via {', '.join(r['evidence'])}"
-            )
-    else:
-        L.append("- no address resolved to a named organisation")
-    if o["proxies"]:
-        L.append("")
-        L.append(
-            "Corporate proxy services seen (a company was behind each; which one is not knowable):"
-        )
-        for r in o["proxies"]:
-            L.append(f"- {r['visits']:4d} visits · {r['addresses']} address(es)  {r['name']}")
-    L.extend(["", ORG_NOTE])
-    return L
+    """The Markdown twin of the HTML section, rendered by scripts/visitor_orgs.py."""
+    return _load_visitor_orgs().render_markdown(o)
 
 
 TABLE_OPEN = (

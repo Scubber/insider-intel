@@ -211,7 +211,8 @@ def test_activity_and_aggregate_from_logs_and_csv(tmp_path: Path) -> None:
     assert org["surfaces"][0] in ("EVIDENCE", "TOOLING")
     assert section["proxies"][0]["name"] == "Zscaler, Inc."
     md = "\n".join(vo.render_markdown(section))
-    assert "**Acme Insurance Co** [US]" in md and "Zscaler" in md
+    assert "| **Acme Insurance Co** | US | 4 | 2 | 3 | 2026-11-20 | 2026-12-02 |" in md
+    assert "| Zscaler, Inc. | 1 | 1 |" in md and "### How to read this" in md
     line = vo.summary_line(section, {"looked_up": 0, "cached": 3})
     assert "Acme" not in line and "Zscaler" not in line and "203.0.113" not in line
     assert "1 organisations" in line and "1 proxy services" in line
