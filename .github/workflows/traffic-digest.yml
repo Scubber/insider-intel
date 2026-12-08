@@ -25,7 +25,9 @@ name: traffic-digest
 #
 # Outputs: the email (HTML body + Markdown attachment), and in the private
 # bucket export/traffic-digest-{weekly,monthly}.{md,json} plus
-# export/traffic-history.json (counts only). Read-only against GCP logs;
+# export/traffic-history.json (counts only) and export/visitor-org-cache.json
+# (per-address reverse-DNS + RDAP results feeding the VISITING ORGANISATIONS
+# section — scripts/visitor_orgs.py; names go to the email and bucket only). Read-only against GCP logs;
 # writes nothing but those export/ objects. No LLM spend.
 on:
   schedule:
@@ -125,6 +127,9 @@ jobs:
           gcloud storage cp "${BUCKET}/export/traffic-history.json" traffic-history.json \
             && echo "history loaded" \
             || { echo "no history yet — starting one"; rm -f traffic-history.json; }
+          gcloud storage cp "${BUCKET}/export/visitor-org-cache.json" visitor-org-cache.json \
+            && echo "visitor org cache loaded" \
+            || { echo "no visitor org cache yet — starting one"; rm -f visitor-org-cache.json; }
 
       - name: Build digest
         env:
@@ -138,7 +143,8 @@ jobs:
             $( [ -f asn.csv ] && echo "--asn asn.csv" ) \
             --history traffic-history.json \
             --out-md digest.md --out-html digest.html --out-json digest.json \
-            --out-subject subject.txt
+            --out-subject subject.txt \
+            --org-cache visitor-org-cache.json --org-max-lookups 400
 
       - name: Publish to bucket export/ (private)
         env:
@@ -148,6 +154,7 @@ jobs:
           gcloud storage cp digest.md "${BUCKET}/export/traffic-digest-${PERIOD}.md"
           gcloud storage cp digest.json "${BUCKET}/export/traffic-digest-${PERIOD}.json"
           gcloud storage cp traffic-history.json "${BUCKET}/export/traffic-history.json"
+          gcloud storage cp visitor-org-cache.json "${BUCKET}/export/visitor-org-cache.json"
           echo "digest + history exported to the private bucket"
 
       - name: Email the digest

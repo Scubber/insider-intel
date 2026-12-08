@@ -115,6 +115,47 @@ CLASS_LABEL = {
 }
 
 
+ORG_NOTE = (
+    "An organisation is named when the registry's registrant for the address block, or a "
+    "reverse-DNS hostname, names a firm that is not an ISP or a hosting provider. A corporate "
+    "proxy row means a company network sat behind a Zscaler-type service; which company is not "
+    "knowable. Phones, home broadband and cloud proxies stay anonymous. Presence of a network, "
+    "never a person; private email and bucket only."
+)
+
+
+def _orgs_markdown(o: dict) -> list[str]:
+    k = o["kinds"]
+    L = ["## Visiting organisations", ""]
+    L.append(
+        f"- {o['addresses_with_views']} visiting addresses: "
+        f"{k.get('organisation', 0)} resolved to an organisation, "
+        f"{k.get('corporate proxy', 0)} behind a corporate proxy, "
+        f"{k.get('consumer ISP', 0)} consumer ISP, {k.get('hosting / VPN', 0)} hosting/VPN, "
+        f"{k.get('unresolved', 0)} unresolved"
+    )
+    L.append("")
+    if o["orgs"]:
+        for r in o["orgs"]:
+            L.append(
+                f"- {r['visits']:4d} visits · {r['addresses']} address(es) · {r['days']} day(s) · "
+                f"{r['first']}→{r['last']}  **{r['name']}**"
+                + (f" [{r['country']}]" if r["country"] else "")
+                + f" · read: {', '.join(r['surfaces']) or '—'} · via {', '.join(r['evidence'])}"
+            )
+    else:
+        L.append("- no address resolved to a named organisation")
+    if o["proxies"]:
+        L.append("")
+        L.append(
+            "Corporate proxy services seen (a company was behind each; which one is not knowable):"
+        )
+        for r in o["proxies"]:
+            L.append(f"- {r['visits']:4d} visits · {r['addresses']} address(es)  {r['name']}")
+    L.extend(["", ORG_NOTE])
+    return L
+
+
 TABLE_OPEN = (
     '<table cellspacing="0" cellpadding="0" '
     'style="border-collapse:collapse;width:100%;max-width:720px">'
@@ -324,6 +365,8 @@ def parse_entries(entries: list[dict], geo: RangeDB, asn: RangeDB) -> tuple[dict
             "status": Counter(),
             "endpoints": Counter(),
             "ua_families": Counter(),
+            "ip_views": Counter(),
+            "ip_surfaces": defaultdict(Counter),
         }
     )
     for e in entries:
@@ -371,6 +414,7 @@ def parse_entries(entries: list[dict], geo: RangeDB, asn: RangeDB) -> tuple[dict
                 d["views"] += 1
                 if ip:
                     x["human_ips"].add(ip)
+                    x["ip_views"][ip] += 1
                 if cc:
                     d["countries"][cc] += 1
                 d["net_class"][klass] += 1
@@ -381,6 +425,8 @@ def parse_entries(entries: list[dict], geo: RangeDB, asn: RangeDB) -> tuple[dict
             s = surface_for(path)
             if s != "other" or not is_probe:
                 d["surfaces"][s] += 1
+            if ip and s != "other" and not (BOT_RE.search(ua) or not ua):
+                x["ip_surfaces"][ip][s] += 1
     for day, x in detail.items():
         days[day]["visitor_days"] = len(x["human_ips"])
         days[day]["probe_clients"] = len(x["ip_probe"])
@@ -497,6 +543,7 @@ def build_digest(
     detail: dict[str, dict],
     log_days: set[str],
     generated_at: str,
+    orgs: dict | None = None,
 ) -> dict:
     cur_w, prev_w = windows(period, as_of)
     cur = aggregate(days, cur_w)
@@ -654,7 +701,31 @@ def build_digest(
         ],
         "top_endpoints": [{"path": p, "n": n} for p, n in endpoints.most_common(15)],
         "ua_families": [{"family": f, "n": n} for f, n in ua_families.most_common(10)],
+        "visiting_orgs": orgs,
     }
+
+
+def window_activity(detail: dict[str, dict], window: tuple[dt.date, dt.date]) -> dict:
+    """Per-address human activity inside ``window`` in scripts/visitor_orgs.py's shape."""
+    activity: dict = {}
+    for day in days_in(window):
+        x = detail.get(day)
+        if not x:
+            continue
+        for ip, n in x["ip_views"].items():
+            act = activity.setdefault(
+                ip, {"views": 0, "days": set(), "surfaces": Counter(), "first": "", "last": ""}
+            )
+            act["views"] += n
+            act["days"].add(day)
+            act["first"] = min(act["first"] or day, day)
+            act["last"] = max(act["last"], day)
+        for ip, surf in x["ip_surfaces"].items():
+            act = activity.setdefault(
+                ip, {"views": 0, "days": set(), "surfaces": Counter(), "first": "", "last": ""}
+            )
+            act["surfaces"].update(surf)
+    return activity
 
 
 # ---------------------------------------------------------------------------
@@ -803,6 +874,9 @@ def render_markdown(d: dict) -> str:
     L.extend(["", "## Browser families (human boot probes)", ""])
     for r in d["ua_families"]:
         L.append(f"- {r['n']:5d}  {r['family']}")
+    if d.get("visiting_orgs"):
+        L.append("")
+        L.extend(_orgs_markdown(d["visiting_orgs"]))
     L.extend(["", "## How this is counted", ""])
     L.append(METHOD_NOTE)
     return "\n".join(L) + "\n"
@@ -1003,6 +1077,52 @@ def render_html(d: dict) -> str:
         table(["family", "boot probes"], [[r["family"], r["n"]] for r in d["ua_families"]], {1})
     )
 
+    if d.get("visiting_orgs"):
+        o = d["visiting_orgs"]
+        k = o["kinds"]
+        parts.append(f"<h2 {h2}>Visiting organisations</h2>")
+        parts.append(
+            f"<p {p}>{o['addresses_with_views']} visiting addresses: "
+            f"{k.get('organisation', 0)} resolved to an organisation, "
+            f"{k.get('corporate proxy', 0)} behind a corporate proxy, "
+            f"{k.get('consumer ISP', 0)} consumer ISP, {k.get('hosting / VPN', 0)} hosting/VPN, "
+            f"{k.get('unresolved', 0)} unresolved.</p>"
+        )
+        if o["orgs"]:
+            parts.append(
+                table(
+                    ["organisation", "visits", "addresses", "days", "first → last", "read", "via"],
+                    [
+                        [
+                            r["name"] + (f" [{r['country']}]" if r["country"] else ""),
+                            r["visits"],
+                            r["addresses"],
+                            r["days"],
+                            f"{r['first']} → {r['last']}",
+                            ", ".join(r["surfaces"]) or "—",
+                            ", ".join(r["evidence"]),
+                        ]
+                        for r in o["orgs"]
+                    ],
+                    {1, 2, 3},
+                )
+            )
+        else:
+            parts.append(f"<p {p}>no address resolved to a named organisation</p>")
+        if o["proxies"]:
+            parts.append(
+                f"<p {p}><b>Corporate proxy services seen</b> (a company was behind each; "
+                "which one is not knowable)</p>"
+            )
+            parts.append(
+                table(
+                    ["service", "visits", "addresses"],
+                    [[r["name"], r["visits"], r["addresses"]] for r in o["proxies"]],
+                    {1, 2},
+                )
+            )
+        parts.append(f"<p {p}>{_h(ORG_NOTE)}</p>")
+
     parts.append(f"<h2 {h2}>How this is counted</h2>")
     parts.append(f"<p {p}>{_h(METHOD_NOTE)}</p>")
     parts.append("</div></body></html>")
@@ -1021,6 +1141,12 @@ def summary_line(d: dict) -> str:
         f"{s['probes']} probes from {s['probe_clients']} client(s), {s['status_5xx']} 5xx · "
         f"coverage {c['current_days']}/{c['current_days_total']} days, "
         f"prior {c['prior_days']}/{c['prior_days_total']}"
+        + (
+            f" · orgs {len(d['visiting_orgs']['orgs'])} named, "
+            f"{len(d['visiting_orgs']['proxies'])} proxy services"
+            if d.get("visiting_orgs")
+            else ""
+        )
     )
 
 
@@ -1044,6 +1170,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--out-html", required=True)
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--out-subject", help="write the email subject line here")
+    ap.add_argument(
+        "--org-cache",
+        help="visitor-org-cache.json (read + rewritten): adds the Visiting organisations section",
+    )
+    ap.add_argument("--org-max-lookups", type=int, default=400)
     return ap.parse_args(argv)
 
 
@@ -1060,6 +1191,27 @@ def main(argv: list[str] | None = None) -> int:
     log_days = {(as_of - dt.timedelta(days=i)).isoformat() for i in range(0, a.log_days + 1)}
     history = load_history(a.history)
     merged = merge_history(history, fresh, log_days)
+    orgs = None
+    org_stats: dict = {}
+    if a.org_cache:
+        vo = _load_visitor_orgs()
+        cur_w, _ = windows(a.period, as_of)
+        activity = window_activity(detail, cur_w)
+        cache = vo.load_cache(a.org_cache)
+        by_activity = sorted(
+            (ip for ip, act in activity.items() if act["views"] > 0),
+            key=lambda ip: -activity[ip]["views"],
+        )
+        org_stats = vo.resolve(
+            by_activity,
+            cache,
+            asn_org=(lambda ip: asn.lookup(ip)[0]) if len(asn) else None,
+            max_lookups=a.org_max_lookups,
+        )
+        orgs = vo.aggregate(activity, cache)
+        Path(a.org_cache).write_text(
+            json.dumps(vo.dump_cache(cache, generated_at), indent=1), encoding="utf-8"
+        )
     digest = build_digest(
         period=a.period,
         as_of=as_of,
@@ -1067,6 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
         detail=detail,
         log_days=log_days,
         generated_at=generated_at,
+        orgs=orgs,
     )
     Path(a.out_md).write_text(render_markdown(digest), encoding="utf-8")
     Path(a.out_html).write_text(render_html(digest), encoding="utf-8")
@@ -1078,8 +1231,24 @@ def main(argv: list[str] | None = None) -> int:
     if a.out_subject:
         Path(a.out_subject).write_text(subject(digest) + "\n", encoding="utf-8")
     print(f"geoip ranges: {len(geo)} · asn ranges: {len(asn)} · log entries: {len(entries)}")
+    if org_stats:
+        print(
+            f"visitor org lookups: {org_stats.get('looked_up', 0)} new, "
+            f"{org_stats.get('cached', 0)} cached, {org_stats.get('deferred', 0)} deferred"
+        )
     print(summary_line(digest))
     return 0
+
+
+def _load_visitor_orgs():
+    """scripts/visitor_orgs.py as a bare file (it imports this module the same way)."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "visitor_orgs.py"
+    spec = importlib.util.spec_from_file_location("visitor_orgs_core", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

@@ -378,7 +378,20 @@ sends it over SMTP; recipient + SMTP login live ONLY in the
 missing secret fails the run instead of skipping the email. It also folds
 a counts-only per-day history into `export/traffic-history.json` so
 month-over-month survives Cloud Logging's 30-day retention; dispatch with
-`period` / `as_of` / `send=false` to build without mailing — 2026-10-01),
+`period` / `as_of` / `send=false` to build without mailing — 2026-10-01.
+**VISITING ORGANISATIONS** (2026-12-08): the digest also resolves each human
+visitor's address to the firm that registered its block — reverse DNS plus
+RDAP via the rdap.org bootstrap, `scripts/visitor_orgs.py`, cached per
+address in `export/visitor-org-cache.json` so each is asked once — and
+sorts it into organisation / corporate proxy (Zscaler-type: a company was
+behind it, which one is not knowable) / consumer ISP / hosting / unresolved.
+Organisations, never people; names reach the email and bucket only, the log
+gets counts; phones, home broadband and cloud proxies stay anonymous),
+`visitor-orgs-backfill` (dispatch: the same resolver over every surviving
+per-request log — the rolling `export/traffic-log.csv`, any dated copies
+under `export/traffic-history/`, and a 30-day logging pull — emailed as one
+report; the 2026-08/09 GitHub run artifacts are gone, so that history is
+beyond reach),
 `research-pack` (**the briefing author's corpus pull**, 2026-10-01:
 `scripts/research_pack.py` slices verdict-true cases by regex / ITM ids /
 country / industry / posture / year and prints the basis funnel, posture
