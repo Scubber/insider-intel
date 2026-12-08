@@ -70,7 +70,7 @@ gcloud run jobs update "$JOB" --region "$REGION" --project "$PROJECT" \
   --update-secrets "$JOINED"
 
 # ---- 3. Enable the summarizer env flag if its key is attached
-if printf '%s' "$JOINED" | grep -q ANTHROPIC_API_KEY; then
+if grep -q ANTHROPIC_API_KEY <<< "$JOINED"; then
   gcloud run jobs update "$JOB" --region "$REGION" --project "$PROJECT" \
     --update-env-vars SUMMARIZER_LLM_PROVIDER=anthropic
   echo "  summarizer enabled (anthropic, 15 articles/run cap)"

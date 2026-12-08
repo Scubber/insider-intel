@@ -1,0 +1,115 @@
+name: visitor-orgs-backfill
+
+# One-off / on-demand: resolve every human visitor address in the per-request
+# logs that still exist to the organisation that registered its address block
+# (reverse DNS + RDAP, cached), and email the operator the result. Inputs:
+# the daily traffic-report's rolling export/traffic-log.csv, any dated copies
+# under export/traffic-history/, and a fresh Cloud Logging pull (30-day
+# retention). The GitHub run artifacts from 2026-08/09 no longer exist, so
+# that history is beyond reach.
+#
+# Everything named here (addresses, hostnames, organisations) goes ONLY to
+# the private bucket and the operator's email. The job log carries counts.
+# Recipient + SMTP login: the TRAFFIC_DIGEST_* repository secrets, as for
+# traffic-digest.yml. No LLM spend. Read-only against GCP logs; writes only
+# export/visitor-orgs-backfill.{md,json} and export/visitor-org-cache.json.
+on:
+  workflow_dispatch:
+    inputs:
+      log_days:
+        description: "Days of Cloud Logging to include (retention is 30)"
+        required: false
+        default: "30"
+      max_lookups:
+        description: "Cap on new registry lookups this run (the rest are deferred to the next run)"
+        required: false
+        default: "600"
+      send:
+        description: "Email the report (false = bucket only)"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT_ID: insider-intel-502413
+  BUCKET: gs://insider-intel-502413-corpus
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/698664056335/locations/global/workloadIdentityPools/github/providers/github-oidc # pragma: allowlist secret
+          service_account: github-deployer@insider-intel-502413.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Install ASN database (DB-IP lite, offline)
+        run: |
+          set -euo pipefail
+          MONTH=$(date -u +%Y-%m); LAST=$(date -u -d 'last month' +%Y-%m)
+          curl -fsSL "https://download.db-ip.com/free/dbip-asn-lite-${MONTH}.csv.gz" -o asn.csv.gz \
+            || curl -fsSL "https://download.db-ip.com/free/dbip-asn-lite-${LAST}.csv.gz" -o asn.csv.gz || true
+          [ -f asn.csv.gz ] && gunzip -f asn.csv.gz && echo "asn db ready" || echo "asn db unavailable"
+
+      - name: Gather every surviving per-request log
+        env:
+          LOG_DAYS: ${{ inputs.log_days }}
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          n=0
+          if gcloud storage cp "${BUCKET}/export/traffic-log.csv" logs/current.csv 2>/dev/null; then n=$((n+1)); fi
+          # Dated copies, if the history migration ever ran (HANDOFF #16d).
+          if gcloud storage ls "${BUCKET}/export/traffic-history/" >/dev/null 2>&1; then
+            gcloud storage cp -r "${BUCKET}/export/traffic-history/" logs/history/ 2>/dev/null || true
+          fi
+          hist=$(find logs/history -name '*.csv' 2>/dev/null | wc -l)
+          gcloud logging read \
+            'resource.type=cloud_run_revision AND resource.labels.service_name=insider-intel-api AND httpRequest.requestUrl:*' \
+            --project "${PROJECT_ID}" --freshness "${LOG_DAYS:-30}d" --limit 250000 \
+            --format json > requests.json
+          echo "sources: rolling csv $n · dated csv copies $hist · log entries $(python3 -c "import json; print(len(json.load(open('requests.json'))))")"
+          gcloud storage cp "${BUCKET}/export/visitor-org-cache.json" visitor-org-cache.json 2>/dev/null \
+            && echo "cache loaded" || { echo "no cache yet"; rm -f visitor-org-cache.json; }
+
+      - name: Resolve organisations
+        env:
+          MAX_LOOKUPS: ${{ inputs.max_lookups }}
+        run: |
+          set -euo pipefail
+          args=(--requests requests.json --cache visitor-org-cache.json --max-lookups "${MAX_LOOKUPS:-600}" \
+                --title "Visiting organisations — backfill" --out-md orgs.md --out-json orgs.json)
+          for f in logs/current.csv $(find logs/history -name '*.csv' 2>/dev/null); do args+=(--csv "$f"); done
+          [ -f asn.csv ] && args+=(--asn asn.csv)
+          python3 scripts/visitor_orgs.py "${args[@]}"
+
+      - name: Publish to bucket export/ (private)
+        run: |
+          set -euo pipefail
+          gcloud storage cp orgs.md "${BUCKET}/export/visitor-orgs-backfill.md"
+          gcloud storage cp orgs.json "${BUCKET}/export/visitor-orgs-backfill.json"
+          gcloud storage cp visitor-org-cache.json "${BUCKET}/export/visitor-org-cache.json"
+          echo "report + cache exported to the private bucket"
+
+      - name: Email the report
+        if: ${{ inputs.send != 'false' }}
+        env:
+          MAIL_TO: ${{ secrets.TRAFFIC_DIGEST_TO }}
+          SMTP_USER: ${{ secrets.TRAFFIC_DIGEST_SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.TRAFFIC_DIGEST_SMTP_PASSWORD }}
+          SMTP_HOST: ${{ secrets.TRAFFIC_DIGEST_SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.TRAFFIC_DIGEST_SMTP_PORT }}
+          MAIL_FROM: ${{ secrets.TRAFFIC_DIGEST_MAIL_FROM }}
+        run: |
+          set -euo pipefail
+          python3 scripts/markdown_mail.py orgs.md --out body.html
+          printf '%s\n' "insider-intel traffic · visiting organisations (backfill)" > subject.txt
+          python3 scripts/send_digest_email.py --html body.html --text orgs.md --subject-file subject.txt --attach orgs.md:text/markdown
